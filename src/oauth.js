@@ -223,11 +223,17 @@ export function installOAuth(app, db, config) {
   }
 
   function createConsentNonce(payload) {
-    const now = Date.now();
-    pruneConsents(now);
-    const nonce = crypto.randomBytes(24).toString('base64url');
-    pendingConsents.set(nonce, { ...payload, expiresAt: now + CONSENT_NONCE_TTL_MS });
-    return nonce;
+    const body = Buffer.from(JSON.stringify({ ...payload, expiresAt: Date.now() + CONSENT_NONCE_TTL_MS }), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', config.OWNER_CODE).update(body).digest('base64url');
+    return `${body}.${sig}`;
+    }
+    
+function readConsentNonce(nonce) {
+  const [body, sig] = String(nonce || '').split('.');
+  if (!body || !sig) return null;
+  const expected = crypto.createHmac('sha256', config.OWNER_CODE).update(body).digest('base64url');
+  if (!timingSafeEqualStr(sig, expected)) return null;
+  try { return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')); } catch { return null; }
   }
 
   function protectedResourceMetadata() {
@@ -487,8 +493,7 @@ export function installOAuth(app, db, config) {
     }
 
     const nonce = typeof req.body?.nonce === 'string' ? req.body.nonce : '';
-    const entry = pendingConsents.get(nonce);
-    pendingConsents.delete(nonce);
+    const entry = readConsentNonce(nonce);
 
     if (!entry || entry.expiresAt <= Date.now()) {
       return res.status(400).send('Authorization session expired. Please restart OAuth flow.');
